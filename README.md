@@ -1,7 +1,7 @@
 # stat184-groupname
 
 **Project:** How Much Does Lateral Rectus Recession Correct V-Pattern Exotropia?
-**Group members:** [Member 1], [Member 2], [Member 3], [Member 4]
+**Group members:** Zumannah Nafis 
 
 ## Question
 How many prism diopters does primary-gaze exotropia decrease at last follow-up
@@ -22,18 +22,8 @@ accounting for the size of the deviation before surgery and for age group
 1. Question: slope of correction per mm of recession, with and without
    adjusting for starting deviation; children vs. adults.
 2. Data: the single Zenodo file; join a small diagnosis-label lookup table.
-3. Steps: read selected columns and skip the two-row header; drop blank rows;
-   create age and dose groups; join diagnosis labels; check missing values;
-   summarise by group with `summarise_effect()`.
-4. Analysis: 95% CI for the `lm()` slope (simple and adjusted); Welch t-test
-   for children vs. adults.
-5. Graphics: histogram, scatterplot, boxplot, and a narrative scatterplot of
+3.  Graphics: histogram, scatterplot, boxplot, and a narrative scatterplot of
    starting deviation vs. recession.
-
-## How to render
-Open `stat184-groupname.Rproj` in RStudio or Posit Cloud, install the packages
-in the Console (`tidyverse`, `readxl`, `broom`, `knitr`), restart R, and click
-Render on `report.qmd`. It produces `report.html` and `report.docx`.
 
 ## Files
 - `report.qmd`, `report.html`, `report.docx`: the report
