@@ -1,6 +1,6 @@
 ---
 title: "How Much Does Lateral Rectus Recession Correct V-Pattern Exotropia?"
-author: "[Member 1], [Member 2], [Member 3], [Member 4]"
+author: Zumannah Nafis 
 date: today
 bibliography: references.bib
 nocite: |
