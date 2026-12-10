@@ -1,0 +1,415 @@
+---
+title: "How Much Does Lateral Rectus Recession Correct V-Pattern Exotropia?"
+author: "[Member 1], [Member 2], [Member 3], [Member 4]"
+date: today
+bibliography: references.bib
+nocite: |
+  @tidyverse2019, @readxl, @broom, @knitr, @rcore, @quarto
+format:
+  html:
+    toc: true
+    embed-resources: true
+  docx:
+    toc: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+library(tidyverse)
+library(readxl)
+library(broom)
+library(knitr)
+source("R/functions.R")
+
+# Colorblind-safe colors for the two age groups
+age_colors <- c(Child = "#0072B2", Adult = "#E69F00")
+theme_set(theme_minimal(base_size = 10))
+```
+
+# Introduction
+
+In strabismus surgery for exotropia (an outward eye turn), surgeons weaken the
+lateral rectus muscle, the muscle driven by the abducens nerve, by moving its
+attachment backward (a *recession*). We use data from @yehezkeli2025 to ask:
+**how many prism diopters does primary-gaze exotropia decrease at last
+follow-up for each extra millimeter of lateral rectus recession, and does that
+hold after accounting for the size of the deviation before surgery and for age
+group (child vs. adult)?** This matters because surgeons pick the recession
+from dosing tables, and the original authors found the real effect was smaller
+than those tables predict. We expected more recession to go with more
+correction, but suspected that larger starting deviations also received larger
+recessions, which would blur the dose effect. We estimate the slope with a
+confidence interval, refit it with the starting deviation included, and compare
+children with adults using a Welch t-test.
+
+# Data
+
+The data are the *Surgical Dosing for V-Pattern Exotropia* file on Zenodo
+[@demer2025data], shared under CC BY 4.0, from the study in @yehezkeli2025.
+The authors reviewed consecutive patients with V-pattern exotropia who had
+strabismus surgery between 2014 and 2025, operated on by two surgeons; the
+Zenodo record lists UCLA and Peking University People's Hospital as the
+contributing institutions. One row is one patient who had bilateral horizontal
+rectus surgery.
+
+```{r}
+#| label: load-data
+# Read only the columns we use. The file has a two-row header with repeated
+# names, so we skip it, pick columns by position and name them ourselves.
+keep_cols <- c(
+  patient_id = 1, age = 4, diagnosis = 7, surgery_date = 9, sex = 11,
+  pre_dev = 27, lr_mm = 47, fu_days = 114, effect_last = 124,
+  effect_first = 127
+)
+col_types <- rep("skip", 135)
+col_types[keep_cols] <- c(
+  "numeric", "numeric", "numeric", "date", "numeric",
+  "numeric", "numeric", "numeric", "numeric", "numeric"
+)
+
+xt_raw <- read_excel(
+  "data/raw/V-Pattern_XT_Data_no_personal_details.xlsx",
+  skip = 2, col_names = FALSE, col_types = col_types
+)
+names(xt_raw) <- names(keep_cols)
+
+all_cols <- ncol(read_excel(
+  "data/raw/V-Pattern_XT_Data_no_personal_details.xlsx",
+  skip = 2, n_max = 1, col_names = FALSE, col_types = "text"
+))
+```
+
+The spreadsheet has `r nrow(xt_raw)` rows (including blank rows) and
+`r all_cols` columns; we use `r ncol(xt_raw)` of them (@tbl-vars). The patients
+were operated on between `r format(min(xt_raw$surgery_date, na.rm = TRUE), "%B %Y")`
+and `r format(max(xt_raw$surgery_date, na.rm = TRUE), "%B %Y")`.
+
+```{r}
+#| label: tbl-vars
+#| tbl-cap: "Variables used in this report."
+tribble(
+  ~Variable, ~Type, ~Units, ~Meaning,
+  "patient_id", "number", "none", "Patient number (one row each)",
+  "age", "number", "years", "Age at pre-operative visit",
+  "sex", "code 1-2", "none", "1 = male, 2 = female",
+  "diagnosis", "code 1-3", "none", "Type of exotropia (see Wrangling)",
+  "pre_dev", "number", "prism diopters", "Distance exotropia, center gaze, before surgery",
+  "lr_mm", "number", "mm", "Total lateral rectus recession (both eyes)",
+  "effect_last", "number", "prism diopters", "Reduction in primary-gaze exotropia at last follow-up",
+  "effect_first", "number", "prism diopters", "Same reduction at first follow-up",
+  "fu_days", "number", "days", "Length of follow-up",
+  "surgery_date", "date", "date", "Date of surgery"
+) |>
+  kable()
+```
+
+The data cannot tell us about patients who were never operated on, patients
+with other kinds of exotropia (all `r nrow(xt_raw |> filter(!is.na(patient_id)))`
+have V-pattern and bilateral surgery), or what a surgeon would have achieved
+with a different dose. Age is also lopsided: see the Exploring section.
+
+# Wrangling
+
+**Step 1: remove blank rows.** The sheet has empty rows below the last patient.
+
+```{r}
+#| label: drop-blank-rows
+xt_patients <- xt_raw |>
+  filter(!is.na(patient_id))
+```
+
+Rows went from `r nrow(xt_raw)` to `r nrow(xt_patients)`.
+
+**Step 2: create age and dose groups.** Children are under 18 at the
+pre-operative visit. We also bin recession into three dose groups.
+
+```{r}
+#| label: add-groups
+xt_grouped <- xt_patients |>
+  mutate(
+    age_group = factor(
+      if_else(age < 18, "Child", "Adult"),
+      levels = c("Child", "Adult")
+    ),
+    dose_group = cut(
+      lr_mm,
+      breaks = c(-Inf, 10, 14, Inf),
+      labels = c("0-10 mm", "12-14 mm", "15-18 mm")
+    )
+  )
+```
+
+**Step 3: join diagnosis labels.** The diagnosis is only a code in the file, so
+we join a small lookup table written from the file's own column heading.
+
+```{r}
+#| label: join-diagnosis
+diagnosis_labels <- tribble(
+  ~diagnosis, ~diagnosis_label,
+  1, "Decompensated intermittent",
+  2, "Congenital pulley heterotopy",
+  3, "Spontaneous consecutive"
+)
+
+patients <- xt_grouped |>
+  left_join(diagnosis_labels, by = "diagnosis")
+```
+
+The join kept `r nrow(patients)` rows (before: `r nrow(xt_grouped)`), so no
+rows were lost or duplicated, and `r sum(is.na(patients$diagnosis_label))`
+diagnoses had no label.
+
+**Step 4: check missing values.**
+
+```{r}
+#| label: check-missing
+missing_counts <- patients |>
+  select(age, pre_dev, lr_mm, effect_last, effect_first, fu_days) |>
+  summarise(across(everything(), \(x) sum(is.na(x))))
+missing_counts
+```
+
+Only follow-up length has a missing value (`r missing_counts$fu_days` patient).
+It is not used in any model, so nothing was dropped. The raw file was never
+edited. The functions `summarise_effect()` (used twice below), `format_p()`
+and `get_term()` are in `R/functions.R`.
+
+```{r}
+#| label: glimpse-clean
+glimpse(patients)
+```
+
+# Exploring
+
+```{r}
+#| label: tbl-summary
+#| tbl-cap: "Surgical effect at last follow-up (prism diopters) by group."
+bind_rows(
+  summarise_effect(patients, age_group),
+  summarise_effect(patients, dose_group)
+) |>
+  rename(
+    Group = group, n = n, Mean = mean_effect, SD = sd_effect,
+    Median = median_effect, IQR = iqr_effect
+  ) |>
+  kable(digits = 1)
+```
+
+```{r}
+#| label: explore-numbers
+effect_stats <- summarise(
+  patients,
+  mean = mean(effect_last), median = median(effect_last),
+  sd = sd(effect_last), min = min(effect_last), max = max(effect_last)
+)
+adult_age_min <- min(patients$age[patients$age >= 18])
+child_age_max <- max(patients$age[patients$age < 18])
+zero_row <- patients |>
+  filter(lr_mm == 0)
+```
+
+@tbl-summary shows that average correction is similar for children and adults
+and rises with recession dose. @fig-dist shows the distribution of the main
+outcome: it is right-skewed, with a median of `r round_text(effect_stats$median, 1)`
+and a mean of `r round_text(effect_stats$mean, 1)` prism diopters (SD
+`r round_text(effect_stats$sd, 1)`), ranging from `r effect_stats$min` to
+`r effect_stats$max`. A negative value means the eyes ended up turning out more
+than before. The largest values (above 40) are real measurements, so we kept
+them. One patient (`r nrow(zero_row)` row) had a recession of 0 mm; we kept
+this patient and check below that it does not change the answer. There are no
+patients aged between `r child_age_max` and `r adult_age_min` years, so the
+"child" and "adult" groups are far apart in age.
+
+```{r}
+#| label: fig-dist
+#| fig-cap: "Distribution of exotropia reduction at last follow-up (n = 55)."
+#| fig-alt: "Histogram of surgical effect in prism diopters. Most patients fall between 10 and 30, with a long tail up to about 63."
+#| fig-height: 2.4
+ggplot(patients, aes(effect_last)) +
+  geom_histogram(binwidth = 5, fill = "#0072B2", color = "white") +
+  labs(
+    x = "Exotropia reduction at last follow-up (prism diopters)",
+    y = "Number of patients"
+  )
+```
+
+# Analysis
+
+**Question.** Is more lateral rectus recession linked to more correction, and
+how much per millimeter? We estimate the slope of `lm(effect_last ~ lr_mm)`.
+For the slope, the null hypothesis is H~0~: slope = 0 and the alternative is
+H~a~: slope $\neq$ 0. For age we use a Welch test of H~0~:
+$\mu_{child} = \mu_{adult}$ against H~a~: $\mu_{child} \neq \mu_{adult}$.
+
+**Does the method fit?** The sample is small (n = `r nrow(patients)`; 
+`r sum(patients$age_group == "Child")` children and
+`r sum(patients$age_group == "Adult")` adults). @fig-dose-effect looks roughly
+linear but noisy, and the outcome is right-skewed, so intervals are approximate.
+
+```{r}
+#| label: models
+fit_simple <- lm(effect_last ~ lr_mm, data = patients)
+fit_adjusted <- lm(effect_last ~ lr_mm + pre_dev, data = patients)
+fit_dose_pre <- lm(lr_mm ~ pre_dev, data = patients)
+
+slope_simple <- tidy(fit_simple, conf.int = TRUE) |>
+  get_term("lr_mm")
+slope_adjusted <- tidy(fit_adjusted, conf.int = TRUE) |>
+  get_term("lr_mm")
+slope_pre <- tidy(fit_adjusted, conf.int = TRUE) |>
+  get_term("pre_dev")
+cor_pre_dose <- cor(patients$pre_dev, patients$lr_mm)
+
+# Sensitivity check: drop the patient with 0 mm of recession
+fit_no_zero <- patients |>
+  filter(lr_mm > 0) |>
+  lm(effect_last ~ lr_mm + pre_dev, data = _)
+slope_no_zero <- tidy(fit_no_zero, conf.int = TRUE) |>
+  get_term("lr_mm")
+
+t_age <- t.test(effect_last ~ age_group, data = patients)
+age_diff <- unname(t_age$estimate[1] - t_age$estimate[2])
+```
+
+**Result for dose alone.** Each additional millimeter of recession was linked
+to `r round_text(slope_simple$estimate, 2)` more prism diopters of correction (95%
+CI `r round_text(slope_simple$conf.low, 2)` to `r round_text(slope_simple$conf.high, 2)`,
+p `r format_p(slope_simple$p.value)`; R² =
+`r round_text(summary(fit_simple)$r.squared, 2)`). We reject H~0~: the association
+is positive. The interval shows how precisely we estimated the average slope,
+not the range of individual patients.
+
+**Result after adjusting for the starting deviation.** Starting deviation and
+recession are strongly related (r = `r round_text(cor_pre_dose, 2)`; @fig-confound).
+With starting deviation in the model, the recession slope becomes
+`r round_text(slope_adjusted$estimate, 2)` (95% CI
+`r round_text(slope_adjusted$conf.low, 2)` to `r round_text(slope_adjusted$conf.high, 2)`,
+p `r format_p(slope_adjusted$p.value)`), while each prism diopter of starting
+deviation goes with `r round_text(slope_pre$estimate, 2)` diopters of correction
+(95% CI `r round_text(slope_pre$conf.low, 2)` to `r round_text(slope_pre$conf.high, 2)`).
+The adjusted model explains `r round_text(100 * summary(fit_adjusted)$r.squared, 0)`% of the
+variation. Without the one 0 mm patient the adjusted slope is
+`r round_text(slope_no_zero$estimate, 2)` (95% CI
+`r round_text(slope_no_zero$conf.low, 2)` to `r round_text(slope_no_zero$conf.high, 2)`),
+so the conclusion does not depend on that patient.
+
+**Children vs. adults.** Mean correction was
+`r round_text(t_age$estimate[1], 1)` (children) and
+`r round_text(t_age$estimate[2], 1)` prism diopters (adults). The difference
+(children minus adults) is `r round_text(age_diff, 1)` (95% CI
+`r round_text(t_age$conf.int[1], 1)` to `r round_text(t_age$conf.int[2], 1)`,
+p `r format_p(t_age$p.value)`), so we do not reject H~0~: the data show no
+detectable difference between the groups, though the interval is wide.
+
+**Association, not cause.** Surgeons chose each dose, so these are
+associations. Once starting deviation is accounted for, the data cannot
+separate the effect of recession from the effect of how large the deviation
+was.
+
+# Graphics
+
+```{r}
+#| label: fig-dose-effect
+#| fig-cap: "Correction at last follow-up against lateral rectus recession, by age group. The black line is the fit for all patients."
+#| fig-alt: "Scatterplot of exotropia reduction in prism diopters against recession in millimeters. Points rise from lower left to upper right with much scatter. Children are blue and adults orange. A black line slopes upward."
+#| fig-height: 2.8
+ggplot(patients, aes(lr_mm, effect_last, color = age_group)) +
+  geom_point(size = 2, alpha = 0.8) +
+  geom_smooth(
+    aes(group = 1), method = "lm", color = "black", se = TRUE,
+    linewidth = 0.7
+  ) +
+  scale_color_manual(values = age_colors) +
+  labs(
+    x = "Lateral rectus recession (mm)",
+    y = "Exotropia reduction at last follow-up\n(prism diopters)",
+    color = "Age group"
+  )
+```
+
+@fig-dose-effect shows the rise with dose. Points are widely scattered, so
+recession alone predicts correction only loosely.
+
+```{r}
+#| label: fig-age-box
+#| fig-cap: "Correction at last follow-up for children and adults."
+#| fig-alt: "Side-by-side boxplots of exotropia reduction in prism diopters. Children and adults have similar medians and spreads, each with a few high values."
+#| fig-height: 2.4
+ggplot(patients, aes(age_group, effect_last, fill = age_group)) +
+  geom_boxplot(show.legend = FALSE) +
+  scale_fill_manual(values = age_colors) +
+  labs(
+    x = NULL,
+    y = "Exotropia reduction at last follow-up\n(prism diopters)"
+  )
+```
+
+@fig-age-box shows nearly overlapping boxes, matching the t-test.
+
+```{r}
+#| label: fig-confound
+#| fig-cap: "Larger starting deviations received larger recessions. Source: Zenodo dataset of Yehezkeli et al. (2025) (CC BY 4.0), n = 55 patients."
+#| fig-alt: "Scatterplot of lateral rectus recession in millimeters against exotropia before surgery in prism diopters. Points rise steadily from lower left to upper right with a black fitted line and an annotation giving the correlation."
+#| fig-height: 3
+ggplot(patients, aes(pre_dev, lr_mm)) +
+  geom_point(aes(color = age_group), size = 2, alpha = 0.8) +
+  geom_smooth(method = "lm", color = "black", linewidth = 0.7) +
+  annotate(
+    "text", x = 50, y = 8,
+    label = paste0("r = ", round_text(cor_pre_dose, 2)), hjust = 0
+  ) +
+  scale_color_manual(values = age_colors) +
+  labs(
+    title = "Bigger deviations got bigger recessions, so dose and\ndeviation are tangled together",
+    x = "Exotropia before surgery (prism diopters)",
+    y = "Lateral rectus recession (mm)",
+    color = "Age group"
+  )
+```
+
+@fig-confound is our narrative graphic. Its message: part of the apparent
+benefit of extra millimeters of recession comes from the fact that patients with
+larger deviations had more recession and also more to correct.
+
+# Conclusion
+
+Taken alone, each extra millimeter of recession went with about
+`r round_text(slope_simple$estimate, 1)` prism diopters more correction (95% CI
+`r round_text(slope_simple$conf.low, 1)` to `r round_text(slope_simple$conf.high, 1)`).
+That slope does not hold up once the starting deviation is included: it falls to
+`r round_text(slope_adjusted$estimate, 1)` (95% CI
+`r round_text(slope_adjusted$conf.low, 1)` to `r round_text(slope_adjusted$conf.high, 1)`),
+because larger deviations received larger recessions. We found no detectable
+difference between children and adults. We are fairly sure of the positive
+unadjusted slope and the link with starting deviation, and unsure about the
+adjusted dose effect, since the interval includes zero and also sizeable
+values.
+
+**Limitations.** (1) Only 55 patients, so intervals are wide and the child and
+adult groups are far apart in age. (2) Follow-up time varied from
+`r min(patients$fu_days, na.rm = TRUE)` to
+`r max(patients$fu_days, na.rm = TRUE)` days, and the effect shrank over time
+(mean `r round_text(mean(patients$effect_first), 1)` at first follow-up vs.
+`r round_text(mean(patients$effect_last), 1)` at last), which we did not model.
+(3) Observational data from patients who all had surgery, and surgeons chose the
+dose.
+
+**Next.** With more time we would model follow-up time and compare recession
+with the standard dosing tables directly.
+
+# AI Use
+
+[Each member: say in one or two sentences how you used AI, or that you used
+none.] The first draft of the code and text was produced with Claude (Anthropic)
+in a conversation that is linked in the log; the group is responsible for
+checking and explaining every part. All conversation links are in the
+[ai-logs folder](ai-logs/).
+
+# References
+
+::: {#refs}
+:::
